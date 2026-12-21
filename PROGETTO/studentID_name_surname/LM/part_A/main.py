@@ -168,6 +168,7 @@ def experiment_1a():
             lr=cfg["lr"],
             n_epochs=N_EPOCHS,
             patience=PATIENCE,
+            min_delta=MIN_DELTA,
             device=device,
         )
 
