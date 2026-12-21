@@ -57,20 +57,24 @@ def eval_loop(data, eval_criterion, model, tokenizer=None):
     return ppl, avg_loss
 
 
-def init_weights(mat):
-    """Initialize weights for Linear layers."""
-
-    for m in mat.modules():
-        if type(m) in [nn.Linear]:
-            torch.nn.init.uniform_(m.weight, -0.01, 0.01) # Uniform init
-            if m.bias != None:
-                m.bias.data.fill_(0.01) # Bias init
+def init_weights(mat, weight_tying=False):
+    """Initialize Linear layers with uniform(-0.01, 0.01) as in the notebook.
+    Skip lm_head when weight tying is active (it shares weights with token_embed,
+    which keeps PyTorch's default N(0,1) init).
+    """
+    for name, m in mat.named_modules():
+        if isinstance(m, nn.Linear):
+            if weight_tying and name.endswith("lm_head"):
+                continue
+            torch.nn.init.uniform_(m.weight, -0.01, 0.01)
+            if m.bias is not None:
+                m.bias.data.fill_(0.01)
     
 def train_model(model, train_loader, dev_loader, criterion, tokenizer, lr=0.001, n_epochs=100, patience=3, device="cuda"):
     """Train model with early stopping and return best model."""
 
     model = model.to(device) # Move model to device
-    model.apply(init_weights) # Initialize weights
+    init_weights(model, weight_tying=getattr(model, "weight_tying", False))
     
     optimizer = optim.AdamW(model.parameters(), lr=lr) # Optimizer
     

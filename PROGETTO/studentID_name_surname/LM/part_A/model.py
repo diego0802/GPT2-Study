@@ -182,9 +182,6 @@ class GPT2(nn.Module):
         x = self.token_embed(idx) + self.pos_embed(pos)
         x = self.dropout_emb(x)
 
-        if hasattr(self, 'dropout_emb'):
-            x = self.dropout_emb(x)
-
         # Causal mask: prevents attending to future tokens
         mask = self.mask[:, :, :L, :L]
 

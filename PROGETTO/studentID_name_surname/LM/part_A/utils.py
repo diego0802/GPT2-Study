@@ -47,9 +47,6 @@ def collate_fn(batch, tokenizer, device):
 def get_dataloaders(tokenizer, train_path, dev_path, test_path, batch_size=8, device="cuda"):
     """Create DataLoaders for train, dev, and test sets."""
 
-    # Set padding token (use EOS as padding)
-    tokenizer.pad_token = tokenizer.eos_token
-
     # Read raw sentences from files
     train_raw = read_file(train_path)
     dev_raw = read_file(dev_path)
@@ -88,45 +85,65 @@ def download_dataset():
         else:
             print(f"{file} already exists") # Skip if present
 
-def save_report(config, losses_train, losses_dev, sampled_epochs, final_ppl, final_loss, final_acc, save_csv=True, save_plot=True):
-    """Save training report as CSV and plot."""
-
-    # Convert losses to float (in case they're tensors)
+def save_report(config, losses_train, losses_dev, sampled_epochs,
+                final_ppl, final_loss, name="run", comment="",
+                save_csv=True, save_plot=True):
     losses_train = [float(x) for x in losses_train] if isinstance(losses_train, list) else losses_train
     losses_dev = [float(x) for x in losses_dev] if isinstance(losses_dev, list) else losses_dev
 
-    # Create DataFrame with training history
     df = pd.DataFrame({
         'epoch': sampled_epochs,
         'train_loss': losses_train,
         'dev_loss': losses_dev
     })
 
-    # Save CSV report
     if save_csv:
-        csv_name = f"report_d{config['d_model']}_l{config['num_layers']}_d{config['dropout']}.csv"
+        csv_name = f"report_{name}.csv"
         df.to_csv(csv_name, index=False)
         print(f"Saved CSV: {csv_name}")
 
-    # Save training curves plot
     if save_plot:
         plt.figure(figsize=(8, 5))
         plt.plot(sampled_epochs, losses_train, label='Train Loss')
         plt.plot(sampled_epochs, losses_dev, label='Dev Loss')
-        plt.title(f"Training curves - d_model={config['d_model']}, layers={config['num_layers']}")
+        plt.title(f"Training curves - {name}")
         plt.xlabel('Epoch')
         plt.ylabel('Loss')
         plt.legend()
         plt.grid(True)
-        plot_name = f"plot_d{config['d_model']}_l{config['num_layers']}_d{config['dropout']}.png"
+        plot_name = f"plot_{name}.png"
         plt.savefig(plot_name)
         plt.close()
         print(f"Plot Saved: {plot_name}")
 
-    # Print configuration summary
+    txt_name = f"report_{name}.txt"
+    with open(txt_name, "w") as f:
+        f.write(f"Name: {name}\n")
+        f.write(f"Comment: {comment}\n")
+        f.write(f"Config: {config}\n")
+        f.write(f"Final Test PPL: {final_ppl:.4f}\n")
+        f.write(f"Final Test Loss: {final_loss:.4f}\n")
+    print(f"Saved TXT: {txt_name}")
+
     print("\n Configuration Summary:")
     for k, v in config.items():
         print(f"{k}: {v}")
     print(f"Final Test PPL: {final_ppl:.2f}")
     print(f"Final Test Loss: {final_loss:.4f}")
-    print(f"Final Test Acc: {final_acc:.4f}")
+
+def resolve_steps(base, steps):
+    config = dict(base)
+    resolved = []
+    for step in steps:
+        trial_config = {**config, **step["changes"]}   # config DA ESEGUIRE
+        resolved.append({
+            "name": step["name"],
+            "config": trial_config,
+            "comment": step["comment"],
+            "changes": step["changes"],
+            "failed": step.get("failed", False),
+        })
+        # Propaga solo se lo step non è fallito
+        if not step.get("failed", False):
+            config = trial_config
+    return resolved
