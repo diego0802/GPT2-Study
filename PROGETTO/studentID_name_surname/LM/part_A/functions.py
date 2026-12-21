@@ -70,8 +70,14 @@ def init_weights(mat, weight_tying=False):
             if m.bias is not None:
                 m.bias.data.fill_(0.01)
     
-def train_model(model, train_loader, dev_loader, criterion, tokenizer, lr=0.001, n_epochs=100, patience=3, device="cuda"):
-    """Train model with early stopping and return best model."""
+def train_model(model, train_loader, dev_loader, criterion, tokenizer, lr=0.001, n_epochs=100, patience=3, min_delta=0.0, device="cuda"):
+    """Train model with early stopping and return best model.
+
+    Args:
+        min_delta: minimum improvement in validation PPL to count as
+                   an improvement. Improvements smaller than min_delta
+                   do NOT reset the patience counter.
+    """
 
     model = model.to(device) # Move model to device
     init_weights(model, weight_tying=getattr(model, "weight_tying", False))
@@ -92,11 +98,13 @@ def train_model(model, train_loader, dev_loader, criterion, tokenizer, lr=0.001,
         # Validation phase
         ppl_dev, loss_dev = eval_loop(dev_loader, criterion, model, tokenizer)
         losses_dev.append(loss_dev)
+
+        improved = ppl_dev < (best_ppl - min_delta)
         
         print(f"Epoch {epoch}: Train Loss={loss:.4f} | Dev Loss={loss_dev:.4f} | PPL={ppl_dev:.2f}")
 
         # Early stopping: save best model, reduce patience if no improvement
-        if ppl_dev < best_ppl:
+        if improved:
             best_ppl = ppl_dev
             best_model = copy.deepcopy(model) # Save best model
             patience_counter = patience # Reset patience
