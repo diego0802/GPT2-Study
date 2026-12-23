@@ -1,0 +1,5 @@
+Name: 0b_baseline_lr5e-4
+Comment: Baseline with lower lr. Check if 1e-3 is too high for AdamW.
+Config: {'lr': 0.0005, 'd_model': 20, 'n_heads': 1, 'num_layers': 1, 'ff_dim': 20, 'dropout': 0.0, 'weight_tying': False}
+Final Test PPL: 54.4576
+Final Test Loss: 3.9974

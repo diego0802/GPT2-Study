@@ -1,0 +1,5 @@
+Name: 4_num_layers_2
+Comment: Add a second transformer block. More depth. If PPL worsens, this step will be kept as a failed experiment and reverted for subsequent steps.
+Config: {'lr': 0.0005, 'd_model': 64, 'n_heads': 4, 'num_layers': 2, 'ff_dim': 64, 'dropout': 0.0, 'weight_tying': False}
+Final Test PPL: 44.5590
+Final Test Loss: 3.7968

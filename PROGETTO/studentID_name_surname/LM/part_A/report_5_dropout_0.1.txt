@@ -1,0 +1,5 @@
+Name: 5_dropout_0.1
+Comment: Add dropout in 4 places (embeddings, attention weights, out_proj, FF last linear). Regularization for overfitting.
+Config: {'lr': 0.0005, 'd_model': 64, 'n_heads': 4, 'num_layers': 2, 'ff_dim': 64, 'dropout': 0.1, 'weight_tying': False}
+Final Test PPL: 42.9985
+Final Test Loss: 3.7612

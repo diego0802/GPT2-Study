@@ -1,0 +1,5 @@
+Name: 1_d_model_64
+Comment: Increase d_model (20->64) keeping ff_dim=20. Isolates the effect of the embedding dimension.
+Config: {'lr': 0.0005, 'd_model': 64, 'n_heads': 1, 'num_layers': 1, 'ff_dim': 20, 'dropout': 0.0, 'weight_tying': False}
+Final Test PPL: 47.6671
+Final Test Loss: 3.8642

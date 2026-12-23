@@ -1,0 +1,5 @@
+Name: 3_n_heads_4
+Comment: Multiple attention heads (1->4). More parallel attention patterns.
+Config: {'lr': 0.0005, 'd_model': 64, 'n_heads': 4, 'num_layers': 1, 'ff_dim': 64, 'dropout': 0.0, 'weight_tying': False}
+Final Test PPL: 46.8280
+Final Test Loss: 3.8465

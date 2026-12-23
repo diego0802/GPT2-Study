@@ -1,0 +1,5 @@
+Name: 6_weight_tying
+Comment: Share token_embed and lm_head weights. Fewer parameters, consistent representation space.
+Config: {'lr': 0.0005, 'd_model': 64, 'n_heads': 4, 'num_layers': 2, 'ff_dim': 64, 'dropout': 0.1, 'weight_tying': True}
+Final Test PPL: 49.8708
+Final Test Loss: 3.9094

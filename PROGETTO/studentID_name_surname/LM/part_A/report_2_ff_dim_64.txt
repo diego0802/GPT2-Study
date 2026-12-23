@@ -1,0 +1,5 @@
+Name: 2_ff_dim_64
+Comment: Increase ff_dim (20->64) to match d_model. Feed-forward expansion restored.
+Config: {'lr': 0.0005, 'd_model': 64, 'n_heads': 1, 'num_layers': 1, 'ff_dim': 64, 'dropout': 0.0, 'weight_tying': False}
+Final Test PPL: 47.3820
+Final Test Loss: 3.8582
