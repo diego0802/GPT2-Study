@@ -118,7 +118,7 @@ def experiment_1a():
     # Early stopping (patience) decides when to actually stop.
     N_EPOCHS = 50
     PATIENCE = 5
-    MIN_DELTA = 1
+    MIN_DELTA = 1.0
 
     resolved_steps = resolve_steps(BASE, STEPS)
     results = []

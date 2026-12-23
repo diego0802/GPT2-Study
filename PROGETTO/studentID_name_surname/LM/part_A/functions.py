@@ -103,10 +103,12 @@ def train_model(model, train_loader, dev_loader, criterion, tokenizer, lr=0.001,
         
         print(f"Epoch {epoch}: Train Loss={loss:.4f} | Dev Loss={loss_dev:.4f} | PPL={ppl_dev:.2f}")
 
+        if ppl_dev < best_ppl:
+            best_ppl = ppl_dev
+            best_model = copy.deepcopy(model)
+
         # Early stopping: save best model, reduce patience if no improvement
         if improved:
-            best_ppl = ppl_dev
-            best_model = copy.deepcopy(model) # Save best model
             patience_counter = patience # Reset patience
         else:
             patience_counter -= 1
