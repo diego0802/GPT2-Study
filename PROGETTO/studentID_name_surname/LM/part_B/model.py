@@ -26,7 +26,7 @@ class CustomGPT2Attention(GPT2Attention):
 
         d_model = config.n_embd
 
-        # LoRA adapters for Q, K, V (applied to c_attn output slices)
+        # LoRA adapters for Q, K, V
         self.lora_q_A = nn.Linear(d_model, rank, bias=False)
         self.lora_q_B = nn.Linear(rank, d_model, bias=False)
         self.lora_k_A = nn.Linear(d_model, rank, bias=False)
@@ -69,11 +69,11 @@ class CustomGPT2Attention(GPT2Attention):
             key, value = self.c_attn(encoder_hidden_states).split(self.split_size, dim=2)
             attention_mask = encoder_attention_mask
         else:
-            # === Original QKV projection ===
+            # Original QKV projection
             qkv = self.c_attn(hidden_states)
             query, key, value = qkv.split(self.split_size, dim=2)
 
-            # === LoRA contributions (added to Q, K, V) ===
+            # LoRA contributions added to Q, K, V
             query = query + self.lora_q_B(self.lora_q_A(hidden_states)) * self.scaling
             key   = key   + self.lora_k_B(self.lora_k_A(hidden_states)) * self.scaling
             value = value + self.lora_v_B(self.lora_v_A(hidden_states)) * self.scaling
@@ -111,31 +111,32 @@ class CustomGPT2Attention(GPT2Attention):
 
         return outputs
 
-    class GPT2_LoRA(GPT2LMHeadModel):
-        """GPT2 with LoRA adapters replacing all attention layers."""
 
-        def __init__(self, *model_args, rank, alpha, **model_kwargs):
-            super().__init__(*model_args, **model_kwargs)
-            self.rank = rank
-            self.alpha = alpha
+class GPT2_LoRA(GPT2LMHeadModel):
+    """GPT2 with LoRA adapters replacing all attention layers."""
 
-            # Replace each attention block with CustomGPT2Attention,
-            # preserving the pre-trained weights.
-            for block in self.transformer.h:
-                original_attn = block.attn
-                new_attn = CustomGPT2Attention(
-                    self.config, rank=rank, alpha=alpha
-                )
-                # Copy original weights (c_attn, c_proj, etc.) into the new module
-                new_attn.load_state_dict(original_attn.state_dict(), strict=False)
-                block.attn = new_attn
+    def __init__(self, *model_args, rank, alpha, **model_kwargs):
+        super().__init__(*model_args, **model_kwargs)
+        self.rank = rank
+        self.alpha = alpha
 
-            # Freeze everything except LoRA adapters
-            for name, param in self.named_parameters():
-                if "lora_" in name:
-                    param.requires_grad = True
-                else:
-                    param.requires_grad = False
+        # Replace each attention block with CustomGPT2Attention,
+        # preserving the pre-trained weights.
+        for block in self.transformer.h:
+            original_attn = block.attn
+            new_attn = CustomGPT2Attention(
+                self.config, rank=rank, alpha=alpha
+            )
+            # Copy original weights (c_attn, c_proj, etc.) into the new module
+            new_attn.load_state_dict(original_attn.state_dict(), strict=False)
+            block.attn = new_attn
 
-        def forward(self, *args, **kwargs):
-            return super().forward(*args, **kwargs)
+        # Freeze everything except LoRA adapters
+        for name, param in self.named_parameters():
+            if "lora_" in name:
+                param.requires_grad = True
+            else:
+                param.requires_grad = False
+
+    def forward(self, *args, **kwargs):
+        return super().forward(*args, **kwargs)
