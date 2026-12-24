@@ -1,108 +1,141 @@
 import torch
 import torch.nn as nn
-from transformers import GPT2LMHeadModel, GPT2Config
+from typing import Optional, Tuple, Union
+from transformers.models.gpt2.modeling_gpt2 import GPT2Attention
+from transformers import GPT2LMHeadModel
 
-class CustomGPT2Attention(nn.Module):
-    """Sostituisce l'attention di GPT2 con i layer LoRA"""
-    def __init__(self, original_attn, rank, alpha):
-        super().__init__()
-        self.original_attn = original_attn
-        self.rank = rank
-        self.alpha = alpha
-        
-        # Congela i pesi originali
-        for param in self.original_attn.parameters():
-            param.requires_grad = False
-        
-        # Prendi le dimensioni
-        self.embed_dim = original_attn.embed_dim
-        self.num_heads = original_attn.num_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        
-        # Layer LoRA per Query, Key, Value
-        # LoRA: W = W_original + B * A
-        # A: dim_in -> rank, B: rank -> dim_out
-        self.lora_q_A = nn.Linear(self.embed_dim, rank, bias=False)
-        self.lora_q_B = nn.Linear(rank, self.embed_dim, bias=False)
-        self.lora_k_A = nn.Linear(self.embed_dim, rank, bias=False)
-        self.lora_k_B = nn.Linear(rank, self.embed_dim, bias=False)
-        self.lora_v_A = nn.Linear(self.embed_dim, rank, bias=False)
-        self.lora_v_B = nn.Linear(rank, self.embed_dim, bias=False)
-        
-        # Inizializza A con distribuzione normale, B con zeri
-        nn.init.normal_(self.lora_q_A.weight, std=0.02)
-        nn.init.normal_(self.lora_k_A.weight, std=0.02)
-        nn.init.normal_(self.lora_v_A.weight, std=0.02)
-        nn.init.zeros_(self.lora_q_B.weight)
-        nn.init.zeros_(self.lora_k_B.weight)
-        nn.init.zeros_(self.lora_v_B.weight)
-        
-        # Solo i layer LoRA sono trainabili
-        for param in self.lora_q_A.parameters():
-            param.requires_grad = True
-        for param in self.lora_q_B.parameters():
-            param.requires_grad = True
-        for param in self.lora_k_A.parameters():
-            param.requires_grad = True
-        for param in self.lora_k_B.parameters():
-            param.requires_grad = True
-        for param in self.lora_v_A.parameters():
-            param.requires_grad = True
-        for param in self.lora_v_B.parameters():
-            param.requires_grad = True
-    
-    def forward(self, hidden_states, *args, **kwargs):
-        # Calcola query, key, value con i pesi originali + LoRA
-        q_orig = self.original_attn.c_attn(hidden_states).split(self.embed_dim, dim=2)[0]
-        q_lora = self.lora_q_B(self.lora_q_A(hidden_states)) * self.alpha
-        q = q_orig + q_lora
-        
-        k_orig = self.original_attn.c_attn(hidden_states).split(self.embed_dim, dim=2)[1]
-        k_lora = self.lora_k_B(self.lora_k_A(hidden_states)) * self.alpha
-        k = k_orig + k_lora
-        
-        v_orig = self.original_attn.c_attn(hidden_states).split(self.embed_dim, dim=2)[2]
-        v_lora = self.lora_v_B(self.lora_v_A(hidden_states)) * self.alpha
-        v = v_orig + v_lora
-        
-        # Split in teste
-        B, L, _ = q.shape
-        q = q.view(B, L, self.num_heads, self.head_dim).transpose(1, 2)
-        k = k.view(B, L, self.num_heads, self.head_dim).transpose(1, 2)
-        v = v.view(B, L, self.num_heads, self.head_dim).transpose(1, 2)
-        
-        # Calcola similarità
-        attn_weights = (q @ k.transpose(-2, -1)) / torch.sqrt(torch.tensor(self.head_dim, device=q.device))
-        
-        # Applica mask se presente
-        if "attention_mask" in kwargs and kwargs["attention_mask"] is not None:
-            attn_weights = attn_weights + kwargs["attention_mask"]
-        
-        attn_weights = torch.softmax(attn_weights, dim=-1)
-        
-        # Calcola output
-        attn_output = attn_weights @ v
-        attn_output = attn_output.transpose(1, 2).contiguous().view(B, L, self.embed_dim)
-        
-        # ✅ Restituisci una tupla con due elementi!
-        return attn_output, attn_weights
 
-class GPT2_LoRA(GPT2LMHeadModel):
-    def __init__(self, config, rank=1, alpha=1):
+class CustomGPT2Attention(GPT2Attention):
+    """GPT2Attention with LoRA adapters on Q, K, V projections.
+
+    LoRA: W_eff = W_orig + (alpha / rank) * B @ A
+    - A: (d_model -> rank), initialized N(0, 0.02)
+    - B: (rank -> d_model), initialized to zeros
+    - Only A and B are trainable; original weights are frozen.
+    """
+
+    def __init__(self, config, rank, alpha):
         super().__init__(config)
         self.rank = rank
         self.alpha = alpha
-        
-        # Sostituisci ogni attention block con la versione LoRA
-        for i, block in enumerate(self.transformer.h):
-            # Crea una nuova attention con LoRA
-            original_attn = block.attn
-            block.attn = CustomGPT2Attention(original_attn, rank, alpha)
-        
-        # Congela tutti i pesi originali (già fatto nelle attenzioni)
+        self.scaling = alpha / rank
+
+        # Freeze original attention weights
         for param in self.parameters():
-            if not any(hasattr(module, 'lora_q_A') for module in self.modules() if module is param):
-                param.requires_grad = False
-    
-    def forward(self, *args, **kwargs):
-        return super().forward(*args, **kwargs)
+            param.requires_grad = False
+
+        d_model = config.n_embd
+
+        # LoRA adapters for Q, K, V (applied to c_attn output slices)
+        self.lora_q_A = nn.Linear(d_model, rank, bias=False)
+        self.lora_q_B = nn.Linear(rank, d_model, bias=False)
+        self.lora_k_A = nn.Linear(d_model, rank, bias=False)
+        self.lora_k_B = nn.Linear(rank, d_model, bias=False)
+        self.lora_v_A = nn.Linear(d_model, rank, bias=False)
+        self.lora_v_B = nn.Linear(rank, d_model, bias=False)
+
+        # Init: A ~ N(0, 0.02), B = 0  -> LoRA contribution is 0 at start
+        for A in (self.lora_q_A, self.lora_k_A, self.lora_v_A):
+            nn.init.normal_(A.weight, std=0.02)
+        for B in (self.lora_q_B, self.lora_k_B, self.lora_v_B):
+            nn.init.zeros_(B.weight)
+
+        # Only LoRA adapters are trainable
+        for layer in (self.lora_q_A, self.lora_q_B,
+                      self.lora_k_A, self.lora_k_B,
+                      self.lora_v_A, self.lora_v_B):
+            for param in layer.parameters():
+                param.requires_grad = True
+
+    def forward(
+        self,
+        hidden_states: Optional[Tuple[torch.FloatTensor]],
+        layer_past: Optional[Tuple[torch.Tensor]] = None,
+        attention_mask: Optional[torch.FloatTensor] = None,
+        head_mask: Optional[torch.FloatTensor] = None,
+        encoder_hidden_states: Optional[torch.Tensor] = None,
+        encoder_attention_mask: Optional[torch.FloatTensor] = None,
+        use_cache: Optional[bool] = False,
+        output_attentions: Optional[bool] = False,
+    ) -> Tuple[Union[torch.Tensor, Tuple[torch.Tensor]], ...]:
+
+        if encoder_hidden_states is not None:
+            if not hasattr(self, "q_attn"):
+                raise ValueError(
+                    "If class is used as cross attention, the weights `q_attn` have to be defined. "
+                    "Please make sure to instantiate class with `GPT2Attention(..., is_cross_attention=True)`."
+                )
+            query = self.q_attn(hidden_states)
+            key, value = self.c_attn(encoder_hidden_states).split(self.split_size, dim=2)
+            attention_mask = encoder_attention_mask
+        else:
+            # === Original QKV projection ===
+            qkv = self.c_attn(hidden_states)
+            query, key, value = qkv.split(self.split_size, dim=2)
+
+            # === LoRA contributions (added to Q, K, V) ===
+            query = query + self.lora_q_B(self.lora_q_A(hidden_states)) * self.scaling
+            key   = key   + self.lora_k_B(self.lora_k_A(hidden_states)) * self.scaling
+            value = value + self.lora_v_B(self.lora_v_A(hidden_states)) * self.scaling
+
+        query = self._split_heads(query, self.num_heads, self.head_dim)
+        key   = self._split_heads(key,   self.num_heads, self.head_dim)
+        value = self._split_heads(value, self.num_heads, self.head_dim)
+
+        if layer_past is not None:
+            past_key, past_value = layer_past
+            key   = torch.cat((past_key,   key),   dim=-2)
+            value = torch.cat((past_value, value), dim=-2)
+
+        if use_cache is True:
+            present = (key, value)
+        else:
+            present = None
+
+        if self.reorder_and_upcast_attn:
+            attn_output, attn_weights = self._upcast_and_reordered_attn(
+                query, key, value, attention_mask, head_mask
+            )
+        else:
+            attn_output, attn_weights = self._attn(
+                query, key, value, attention_mask, head_mask
+            )
+
+        attn_output = self._merge_heads(attn_output, self.num_heads, self.head_dim)
+        attn_output = self.c_proj(attn_output)
+        attn_output = self.resid_dropout(attn_output)
+
+        outputs = (attn_output, present)
+        if output_attentions:
+            outputs += (attn_weights,)
+
+        return outputs
+
+    class GPT2_LoRA(GPT2LMHeadModel):
+        """GPT2 with LoRA adapters replacing all attention layers."""
+
+        def __init__(self, *model_args, rank, alpha, **model_kwargs):
+            super().__init__(*model_args, **model_kwargs)
+            self.rank = rank
+            self.alpha = alpha
+
+            # Replace each attention block with CustomGPT2Attention,
+            # preserving the pre-trained weights.
+            for block in self.transformer.h:
+                original_attn = block.attn
+                new_attn = CustomGPT2Attention(
+                    self.config, rank=rank, alpha=alpha
+                )
+                # Copy original weights (c_attn, c_proj, etc.) into the new module
+                new_attn.load_state_dict(original_attn.state_dict(), strict=False)
+                block.attn = new_attn
+
+            # Freeze everything except LoRA adapters
+            for name, param in self.named_parameters():
+                if "lora_" in name:
+                    param.requires_grad = True
+                else:
+                    param.requires_grad = False
+
+        def forward(self, *args, **kwargs):
+            return super().forward(*args, **kwargs)
