@@ -109,101 +109,91 @@ def experiment_2a():
 
     resolved_steps = resolve_steps(BASE, STEPS)
 
-    for config in resolved_steps:
-        cfg = config["config"]
+    for step in resolved_steps:
+        cfg = step["config"]
+
         print(f"\n{'='*70}")
-        print(f"STEP:    {config['name']}")
-        print(f"CHANGES: {config['changes']}")
+        print(f"STEP:    {step['name']}")
+        print(f"CHANGES: {step['changes']}")
         print(f"CONFIG:  {cfg}")
-        print(f"COMMENT: {config['comment']}")
+        print(f"COMMENT: {step['comment']}")
         print(f"{'='*70}")
 
         start_time = time.time()
-        # Model
+
         model = GPT2(
             vocab_size=len(lang.word2id),
             slots_size=len(lang.id2slot),
             n_intents=len(lang.intent2id),
-            d_model=config["d_model"],
-            n_heads=config["n_heads"],
-            num_layers=config["num_layers"],
-            ff_dim=config["ff_dim"],
-            dropout=config["dropout"]
+            d_model=cfg["d_model"],
+            n_heads=cfg["n_heads"],
+            num_layers=cfg["num_layers"],
+            ff_dim=cfg["ff_dim"],
+            dropout=cfg["dropout"],
         ).to(DEVICE)
-
-        # Initialize model
         model.apply(init_weights)
-        
-        # Count Parameters
+
         total_params = sum(p.numel() for p in model.parameters())
         trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-        # Setup optimizer and loss functions
-        optimizer = optim.AdamW(model.parameters(), lr=config["lr"])
-        criterion_slots = nn.CrossEntropyLoss(ignore_index=PAD_TOKEN) # Slot Loss
-        criterion_intents = nn.CrossEntropyLoss() # Intent Loss
+        optimizer = optim.AdamW(model.parameters(), lr=cfg["lr"])
+        criterion_slots = nn.CrossEntropyLoss(ignore_index=PAD_TOKEN)
+        criterion_intents = nn.CrossEntropyLoss()
 
-        # Early stopping setup
         best_f1 = 0
-        best_model = model.state_dict()
-        losses_train, losses_dev, sampled_epochs = [], [], []
-        epoch_times = []
+        best_model = np.copy.deepcopy(model).to('cpu')
+        losses_train, losses_dev, sampled_epochs, epoch_times = [], [], [], []
         best_epoch = 0
-        patience = config["patience"]
-        
+        patience_counter = PATIENCE
+
         for epoch in range(N_EPOCHS):
             epoch_start = time.time()
-            
-            # Training phase
             loss = train_loop(train_loader, optimizer, criterion_slots, criterion_intents, model)
             avg_train_loss = np.mean(loss)
             losses_train.append(avg_train_loss)
             sampled_epochs.append(epoch)
-            
-            epoch_time = time.time() - epoch_start
-            epoch_times.append(epoch_time)
-            
-            # Validation phase: evaluate on dev set
+            epoch_times.append(time.time() - epoch_start)
+
             results_dev, intent_res, loss_dev, intent_acc, intent_f1, slot_f1, slot_p, slot_r, avg_dev_loss = eval_loop(
                 dev_loader, criterion_slots, criterion_intents, model, lang
             )
             losses_dev.append(avg_dev_loss)
 
-            # Print metrics for current epoch
-            print(f"Epoch {epoch}: "
-                  f"Slot F1={slot_f1:.3f} | Slot P={slot_p:.3f} | Slot R={slot_r:.3f} | "
-                  f"Intent Acc={intent_acc:.3f} | Intent F1={intent_f1:.3f} | "
-                  f"Train Loss={avg_train_loss:.3f} | Dev Loss={avg_dev_loss:.3f} | "
-                  f"Time={epoch_time:.1f}s")
-            
-            # Early stopping: save best model if Slot F1 improves
+            print(f"Epoch {epoch}: Slot F1={slot_f1:.3f} | Intent Acc={intent_acc:.3f} | "
+                f"Train Loss={avg_train_loss:.3f} | Dev Loss={avg_dev_loss:.3f}")
+
             if slot_f1 > best_f1:
                 best_f1 = slot_f1
-                best_model = np.copy.deepcopy(model).to('cpu')
+                best_model = copy.deepcopy(model).to('cpu')
                 best_epoch = epoch
-                patience_counter = PATIENCE  # Reset patience
+                patience_counter = PATIENCE
             else:
                 patience_counter -= 1
-                if patience <= 0:
+                if patience_counter <= 0:
                     print(f"Early stopping at epoch {epoch}")
                     break
-        
-        # Test phase: evaluate best model
-        model.load_state_dict(best_model)
-        
+
+        # Test with best model
+        model.load_state_dict(best_model.state_dict())
+        model.to(DEVICE)
         results_test, intent_test, _, intent_acc, intent_f1, slot_f1, slot_p, slot_r, _ = eval_loop(
             test_loader, criterion_slots, criterion_intents, model, lang
         )
-        
+
         elapsed = time.time() - start_time
         avg_epoch_time = np.mean(epoch_times) if epoch_times else 0
-        
-        # Store results
+
         results.append({
-            "config": config,
-            "d_model": config["d_model"],
-            "layers": config["num_layers"],
-            "dropout": config["dropout"],
+            "step": step["name"],
+            "config": cfg,
+            "changes": step["changes"],
+            "comment": step["comment"],
+            "failed_step": step.get("failed", False),
+            "d_model": cfg["d_model"],
+            "n_heads": cfg["n_heads"],
+            "layers": cfg["num_layers"],
+            "ff_dim": cfg["ff_dim"],
+            "dropout": cfg["dropout"],
             "params_total": total_params,
             "params_trainable": trainable_params,
             "slot_f1": slot_f1,
@@ -215,13 +205,10 @@ def experiment_2a():
             "total_epochs": len(sampled_epochs),
             "time_total": elapsed,
             "time_avg_epoch": avg_epoch_time,
-            "best_train_loss": min(losses_train) if losses_train else 0,
-            "best_dev_loss": min(losses_dev) if losses_dev else 0
         })
-        
+
         print(f"\nTest Results: Slot F1={slot_f1:.3f} | Intent Acc={intent_acc:.3f} | Time: {elapsed:.1f}s")
-        
-        # Save report (CSV + plot)
+
         save_report_2a(
             config=cfg,
             losses_train=losses_train,
@@ -232,19 +219,15 @@ def experiment_2a():
             final_slot_r=slot_r,
             final_intent_acc=intent_acc,
             final_intent_f1=intent_f1,
-            name=config["name"],
-            comment=config["comment"],
+            name=step["name"],
+            comment=step["comment"],
             best_epoch=best_epoch,
             params_total=total_params,
             time_total=elapsed,
         )
-                
-        # Save best model
-        model_path = (
-            f"best_model_2A_d{cfg['d_model']}_h{cfg['n_heads']}"
-            f"_l{cfg['num_layers']}_ff{cfg['ff_dim']}_dr{cfg['dropout']}.pt"
-        )
-        torch.save(best_model.state_dict(), model_path)
+
+        torch.save(best_model.state_dict(), f"best_{step['name']}.pt")
+        print(f"Model saved: best_{step['name']}.pt")
     
     print("\n" + "=" * 140)
     print("FINAL RESULTS")
