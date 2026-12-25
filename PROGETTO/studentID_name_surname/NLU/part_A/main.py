@@ -1,3 +1,5 @@
+import copy
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -141,7 +143,7 @@ def experiment_2a():
         criterion_intents = nn.CrossEntropyLoss()
 
         best_f1 = 0
-        best_model = np.copy.deepcopy(model).to('cpu')
+        best_model = copy.deepcopy(model).to('cpu')
         losses_train, losses_dev, sampled_epochs, epoch_times = [], [], [], []
         best_epoch = 0
         patience_counter = PATIENCE
