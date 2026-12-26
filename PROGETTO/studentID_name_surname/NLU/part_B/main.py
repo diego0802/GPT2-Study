@@ -154,7 +154,7 @@ def experiment_2b():
     for group_name, base, steps in GROUPS:
         resolved = resolve_group(base, steps)
         for step in resolved:
-            cfg = step["cfg"]
+            cfg = step["config"]
             print(f"\n{'='*70}")
             print(f"GROUP:   {group_name}")
             print(f"STEP:    {step['name']}")
