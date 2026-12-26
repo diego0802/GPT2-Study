@@ -46,6 +46,8 @@ def experiment_2b():
     print(f"   Vocabulary: {len(word2id)} words")
     print(f"   Slot: {len(slot2id)}")
     print(f"   Intent: {len(intent2id)}")
+
+    best_per_group = {}
     
    # ============================================================
     # Experiment definition for Part 2.B
@@ -400,6 +402,13 @@ def experiment_2b():
         pd.DataFrame(all_results).to_csv("final_results_2B_all_cfgs.csv", index=False)
         
         print(f"\n Test Results: Slot F1={slot_f1:.3f} | Intent Acc={intent_acc:.3f} | Time: {elapsed:.1f}s")
+
+        if group_name not in best_per_group or slot_f1 > best_per_group[group_name]['slot_f1']:
+                best_per_group[group_name] = {
+                    'slot_f1': slot_f1,
+                    'model_state': {k: v.cpu().clone() for k, v in model.state_dict().items()},
+                    'config': cfg,
+                }
         
         # Save report (CSV + plot)
         save_report_2b(
@@ -415,7 +424,9 @@ def experiment_2b():
         )
         
         # Save best model
-        torch.save(best_model, f"best_model_2B_{cfg['model_type']}_{cfg['model_size']}_lr{cfg['lr']}.pt")
+        for group_name, best in best_per_group.items():
+            torch.save(best['model_state'], f"/mnt/best_2B_{group_name}.pt")
+            print(f"Saved best {group_name}: Slot F1={best['slot_f1']:.3f}")
         
     # Final Table
     print("\n" + "="*160)

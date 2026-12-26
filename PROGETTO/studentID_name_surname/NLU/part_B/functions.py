@@ -36,12 +36,6 @@ def train_loop_hf(data, optimizer, criterion_slots, criterion_intents, model):
 
     return loss_array
 
-import numpy as np
-import torch
-from sklearn.metrics import accuracy_score, classification_report
-from conll import evaluate
-
-
 def eval_loop_hf(data, criterion_slots, criterion_intents, model,
                  slot2id, id2slot, id2intent, model_type='gpt2'):
     """Evaluate model on validation/test set for intent and slot tasks."""
