@@ -163,173 +163,208 @@ def experiment_2b():
             print(f"cfg:  {cfg}")
             print(f"COMMENT: {step['comment']}")
             print(f"{'='*70}")
-        start_time = time.time()
+            start_time = time.time()
         
-        # Setup tokenizer and model based on model type
-        if cfg['model_type'] == 'gpt2':
-            # GPT2: left padding (EOS at end for intent classification)
-            tokenizer = AutoTokenizer.from_pretrained(cfg['hf_name'], add_prefix_space=True)
-            tokenizer.pad_token = tokenizer.eos_token
-            tokenizer.padding_side = "left"
-            pad_token_id = tokenizer.eos_token_id
-            model = GPT2ForIntentSlots(
-                model_name=cfg['hf_name'],
-                n_intents=len(intent2id),
-                n_slots=len(slot2id),
-                dropout=cfg['dropout']
+            # Setup tokenizer and model based on model type
+            if cfg['model_type'] == 'gpt2':
+                # GPT2: left padding (EOS at end for intent classification)
+                tokenizer = AutoTokenizer.from_pretrained(cfg['hf_name'], add_prefix_space=True)
+                tokenizer.pad_token = tokenizer.eos_token
+                tokenizer.padding_side = "left"
+                pad_token_id = tokenizer.eos_token_id
+                model = GPT2ForIntentSlots(
+                    model_name=cfg['hf_name'],
+                    n_intents=len(intent2id),
+                    n_slots=len(slot2id),
+                    dropout=cfg['dropout']
+                )
+            elif cfg['model_type'] == 'bert':
+                # BERT: right padding (CLS at beginning for intent classification)
+                tokenizer = AutoTokenizer.from_pretrained(cfg['hf_name'])
+                pad_token_id = tokenizer.pad_token_id
+                model = BertForIntentSlots(
+                    model_name=cfg['hf_name'],
+                    n_intents=len(intent2id),
+                    n_slots=len(slot2id),
+                    dropout=cfg['dropout']
+                )
+            # Move model to device
+            model.to(DEVICE)
+            
+            # Count parameters for reporting
+            total_params = sum(p.numel() for p in model.parameters())
+            trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+            print(f"   Total Parameters: {total_params/1_000_000:.2f}M")
+            
+            # Create Datasets
+            train_dataset = ATISDataset(
+                train_raw, 
+                tokenizer, 
+                slot2id, 
+                intent2id, 
+                model_type=cfg['model_type']
             )
-        elif cfg['model_type'] == 'bert':
-            # BERT: right padding (CLS at beginning for intent classification)
-            tokenizer = AutoTokenizer.from_pretrained(cfg['hf_name'])
-            pad_token_id = tokenizer.pad_token_id
-            model = BertForIntentSlots(
-                model_name=cfg['hf_name'],
-                n_intents=len(intent2id),
-                n_slots=len(slot2id),
-                dropout=cfg['dropout']
+            dev_dataset = ATISDataset(
+                dev_raw, 
+                tokenizer, 
+                slot2id, 
+                intent2id, 
+                model_type=cfg['model_type']
             )
-        # Move model to device
-        model.to(DEVICE)
-        
-        # Count parameters for reporting
-        total_params = sum(p.numel() for p in model.parameters())
-        trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        print(f"   Total Parameters: {total_params/1_000_000:.2f}M")
-        
-        # Create Datasets
-        train_dataset = ATISDataset(
-            train_raw, 
-            tokenizer, 
-            slot2id, 
-            intent2id, 
-            model_type=cfg['model_type']
-        )
-        dev_dataset = ATISDataset(
-            dev_raw, 
-            tokenizer, 
-            slot2id, 
-            intent2id, 
-            model_type=cfg['model_type']
-        )
-        test_dataset = ATISDataset(
-            test_raw, 
-            tokenizer, 
-            slot2id, 
-            intent2id, 
-            model_type=cfg['model_type']
-        )
-        
-        # Create DataLoaders
-        # Train: shuffled, uses cfg batch_size
-        train_loader = DataLoader(
-            train_dataset, 
-            batch_size=cfg['batch_size'], 
-            shuffle=True, 
-            collate_fn=lambda b: collate_fn_hf(b, pad_token_id=pad_token_id, model_type=cfg['model_type'])
-        )
-
-        # Dev/Test: no shuffle
-        dev_loader = DataLoader(
-            dev_dataset, 
-            batch_size=cfg['batch_size'], 
-            collate_fn=lambda b: collate_fn_hf(b, pad_token_id=pad_token_id, model_type=cfg['model_type'])
-        )
-        test_loader = DataLoader(
-            test_dataset, 
-            batch_size=cfg['batch_size'], 
-            collate_fn=lambda b: collate_fn_hf(b, pad_token_id=pad_token_id, model_type=cfg['model_type'])
-        )
-        
-        # Setup Optimizer
-        optimizer = optim.AdamW(
-            model.parameters(), 
-            lr=cfg['lr'],
-            weight_decay=cfg['weight_decay']
-        )
-        
-        # Scheduler with warmup
-        num_training_steps = len(train_loader) * cfg['n_epochs']
-        num_warmup_steps = int(cfg['warmup_ratio'] * num_training_steps)
-        scheduler = get_linear_schedule_with_warmup(
-            optimizer,
-            num_warmup_steps=num_warmup_steps,
-            num_training_steps=num_training_steps
-        )
-
-        # Calculate class weights for slots (handle class imbalance)
-        print("\n=== Slot Class Weights ===")
-        all_slots = []
-        for example in train_raw:
-            for slot in example['slots'].split():
-                if slot in slot2id:
-                    all_slots.append(slot)
-
-        # Convert to numpy array for compute_class_weight
-        present_slots = np.array(list(set(all_slots)))
-        class_weights = compute_class_weight('balanced', classes=present_slots, y=all_slots)
-
-        # Create weight tensor for ALL slots
-        class_weights_tensor = torch.ones(len(slot2id), dtype=torch.float32).to(DEVICE)
-        for slot, weight in zip(present_slots, class_weights):
-            slot_id = slot2id[slot]
-            class_weights_tensor[slot_id] = weight
-
-        # Normalize and clamp weights
-        class_weights_tensor = class_weights_tensor / class_weights_tensor.mean()
-        class_weights_tensor = torch.clamp(class_weights_tensor, max=5.0)
-
-        print(f"Slot Class weights shape: {class_weights_tensor.shape}")
-
-        # Calculate class weights for intents
-        all_intents = [example['intent'] for example in train_raw if example['intent'] in intent2id]
-
-        # Convert to numpy array
-        present_intents = np.array(list(set(all_intents)))
-        class_weights_intents = compute_class_weight('balanced', classes=present_intents, y=all_intents)
-
-        # Create weight tensor for ALL intents
-        class_weights_tensor_intents = torch.ones(len(intent2id), dtype=torch.float32).to(DEVICE)
-        for intent, weight in zip(present_intents, class_weights_intents):
-            intent_id = intent2id[intent]
-            class_weights_tensor_intents[intent_id] = weight
-
-        # Normalize and clamp weights
-        class_weights_tensor_intents = class_weights_tensor_intents / class_weights_tensor_intents.mean()
-        class_weights_tensor_intents = torch.clamp(class_weights_tensor_intents, max=5.0)
-
-        print(f"Intents Class weights shape: {class_weights_tensor_intents.shape}")
-        
-        # Create loss functions with class weights
-        criterion_slots = nn.CrossEntropyLoss(
-            ignore_index=-100,  # Ignore padding/sub-token positions
-        weight=class_weights_tensor
-        )
-        criterion_intents = nn.CrossEntropyLoss(weight=class_weights_tensor_intents)
-        
-        # Training loop
-        best_f1 = 0
-        best_model = model.state_dict()
-        losses_train, losses_dev, sampled_epochs = [], [], []
-        epoch_times = []
-        best_epoch = 0
-        patience = cfg['patience']
-        
-        for epoch in range(cfg['n_epochs']):
-            epoch_start = time.time()
+            test_dataset = ATISDataset(
+                test_raw, 
+                tokenizer, 
+                slot2id, 
+                intent2id, 
+                model_type=cfg['model_type']
+            )
             
-            # Training phase
-            loss = train_loop_hf(train_loader, optimizer, criterion_slots, criterion_intents, model)
-            avg_train_loss = np.mean(loss)
-            losses_train.append(avg_train_loss)
-            sampled_epochs.append(epoch)
+            # Create DataLoaders
+            # Train: shuffled, uses cfg batch_size
+            train_loader = DataLoader(
+                train_dataset, 
+                batch_size=cfg['batch_size'], 
+                shuffle=True, 
+                collate_fn=lambda b: collate_fn_hf(b, pad_token_id=pad_token_id, model_type=cfg['model_type'])
+            )
+
+            # Dev/Test: no shuffle
+            dev_loader = DataLoader(
+                dev_dataset, 
+                batch_size=cfg['batch_size'], 
+                collate_fn=lambda b: collate_fn_hf(b, pad_token_id=pad_token_id, model_type=cfg['model_type'])
+            )
+            test_loader = DataLoader(
+                test_dataset, 
+                batch_size=cfg['batch_size'], 
+                collate_fn=lambda b: collate_fn_hf(b, pad_token_id=pad_token_id, model_type=cfg['model_type'])
+            )
             
-            scheduler.step() # Update learning rate
-            epoch_time = time.time() - epoch_start
-            epoch_times.append(epoch_time)
+            # Setup Optimizer
+            optimizer = optim.AdamW(
+                model.parameters(), 
+                lr=cfg['lr'],
+                weight_decay=cfg['weight_decay']
+            )
             
-            # Validation phase
-            results_dev, intent_res, loss_dev, intent_acc, intent_f1, slot_f1, slot_p, slot_r, avg_dev_loss = eval_loop_hf(
-                dev_loader, 
+            # Scheduler with warmup
+            num_training_steps = len(train_loader) * cfg['n_epochs']
+            num_warmup_steps = int(cfg['warmup_ratio'] * num_training_steps)
+            scheduler = get_linear_schedule_with_warmup(
+                optimizer,
+                num_warmup_steps=num_warmup_steps,
+                num_training_steps=num_training_steps
+            )
+
+            # Calculate class weights for slots (handle class imbalance)
+            print("\n=== Slot Class Weights ===")
+            all_slots = []
+            for example in train_raw:
+                for slot in example['slots'].split():
+                    if slot in slot2id:
+                        all_slots.append(slot)
+
+            # Convert to numpy array for compute_class_weight
+            present_slots = np.array(list(set(all_slots)))
+            class_weights = compute_class_weight('balanced', classes=present_slots, y=all_slots)
+
+            # Create weight tensor for ALL slots
+            class_weights_tensor = torch.ones(len(slot2id), dtype=torch.float32).to(DEVICE)
+            for slot, weight in zip(present_slots, class_weights):
+                slot_id = slot2id[slot]
+                class_weights_tensor[slot_id] = weight
+
+            # Normalize and clamp weights
+            class_weights_tensor = class_weights_tensor / class_weights_tensor.mean()
+            class_weights_tensor = torch.clamp(class_weights_tensor, max=5.0)
+
+            print(f"Slot Class weights shape: {class_weights_tensor.shape}")
+
+            # Calculate class weights for intents
+            all_intents = [example['intent'] for example in train_raw if example['intent'] in intent2id]
+
+            # Convert to numpy array
+            present_intents = np.array(list(set(all_intents)))
+            class_weights_intents = compute_class_weight('balanced', classes=present_intents, y=all_intents)
+
+            # Create weight tensor for ALL intents
+            class_weights_tensor_intents = torch.ones(len(intent2id), dtype=torch.float32).to(DEVICE)
+            for intent, weight in zip(present_intents, class_weights_intents):
+                intent_id = intent2id[intent]
+                class_weights_tensor_intents[intent_id] = weight
+
+            # Normalize and clamp weights
+            class_weights_tensor_intents = class_weights_tensor_intents / class_weights_tensor_intents.mean()
+            class_weights_tensor_intents = torch.clamp(class_weights_tensor_intents, max=5.0)
+
+            print(f"Intents Class weights shape: {class_weights_tensor_intents.shape}")
+            
+            # Create loss functions with class weights
+            criterion_slots = nn.CrossEntropyLoss(
+                ignore_index=-100,  # Ignore padding/sub-token positions
+            weight=class_weights_tensor
+            )
+            criterion_intents = nn.CrossEntropyLoss(weight=class_weights_tensor_intents)
+            
+            # Training loop
+            best_f1 = 0
+            best_model = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+            losses_train, losses_dev, sampled_epochs = [], [], []
+            epoch_times = []
+            best_epoch = 0
+            patience = cfg['patience']
+            
+            for epoch in range(cfg['n_epochs']):
+                epoch_start = time.time()
+                
+                # Training phase
+                loss = train_loop_hf(train_loader, optimizer, criterion_slots, criterion_intents, model)
+                avg_train_loss = np.mean(loss)
+                losses_train.append(avg_train_loss)
+                sampled_epochs.append(epoch)
+                
+                scheduler.step() # Update learning rate
+                epoch_time = time.time() - epoch_start
+                epoch_times.append(epoch_time)
+                
+                # Validation phase
+                results_dev, intent_res, loss_dev, intent_acc, intent_f1, slot_f1, slot_p, slot_r, avg_dev_loss = eval_loop_hf(
+                    dev_loader, 
+                    criterion_slots, 
+                    criterion_intents, 
+                    model,
+                    slot2id, 
+                    id2slot, 
+                    id2intent,
+                    model_type=cfg['model_type']
+                )
+                losses_dev.append(avg_dev_loss)
+
+                # Print epoch metrics
+                print(f"Epoch {epoch}: "
+                    f"Slot F1={slot_f1:.3f} | Slot P={slot_p:.3f} | Slot R={slot_r:.3f} | "
+                    f"Intent Acc={intent_acc:.3f} | Intent F1={intent_f1:.3f} | "
+                    f"Train Loss={avg_train_loss:.3f} | Dev Loss={avg_dev_loss:.3f} | "
+                    f"Time={epoch_time:.1f}s")
+                
+                # Early stopping: save best model if Slot F1 improves
+                if slot_f1 > best_f1:
+                    best_f1 = slot_f1
+                    best_model = model.state_dict()
+                    best_epoch = epoch
+                    patience = cfg['patience']
+                else:
+                    patience -= 1
+                    if patience <= 0:
+                        print(f"⏹️ Early stopping at epoch {epoch}")
+                        break
+            
+            # Final test evaluation
+            model.load_state_dict(best_model)
+            model.to(DEVICE)
+            
+            results_test, intent_res, loss_dev, intent_acc, intent_f1, slot_f1, slot_p, slot_r, avg_dev_loss = eval_loop_hf(
+                test_loader, 
                 criterion_slots, 
                 criterion_intents, 
                 model,
@@ -338,95 +373,61 @@ def experiment_2b():
                 id2intent,
                 model_type=cfg['model_type']
             )
-            losses_dev.append(avg_dev_loss)
-
-            # Print epoch metrics
-            print(f"Epoch {epoch}: "
-                f"Slot F1={slot_f1:.3f} | Slot P={slot_p:.3f} | Slot R={slot_r:.3f} | "
-                f"Intent Acc={intent_acc:.3f} | Intent F1={intent_f1:.3f} | "
-                f"Train Loss={avg_train_loss:.3f} | Dev Loss={avg_dev_loss:.3f} | "
-                f"Time={epoch_time:.1f}s")
             
-            # Early stopping: save best model if Slot F1 improves
-            if slot_f1 > best_f1:
-                best_f1 = slot_f1
-                best_model = model.state_dict()
-                best_epoch = epoch
-                patience = cfg['patience']
-            else:
-                patience -= 1
-                if patience <= 0:
-                    print(f"⏹️ Early stopping at epoch {epoch}")
-                    break
-        
-        # Final test evaluation
-        model.load_state_dict(best_model)
-        
-        results_test, intent_res, loss_dev, intent_acc, intent_f1, slot_f1, slot_p, slot_r, avg_dev_loss = eval_loop_hf(
-            test_loader, 
-            criterion_slots, 
-            criterion_intents, 
-            model,
-            slot2id, 
-            id2slot, 
-            id2intent,
-            model_type=cfg['model_type']
-        )
-        
-        # Calculate additional metrics
-        elapsed = time.time() - start_time
-        avg_epoch_time = np.mean(epoch_times) if epoch_times else 0
-        
-        # Store results
-        results = {
-            "cfg": cfg,
-            "model": f"{cfg['model_type']}-{cfg['model_size']}",
-            "lr": cfg['lr'],
-            "batch_size": cfg['batch_size'],
-            "dropout": cfg['dropout'],
-            "params_total": total_params,
-            "params_trainable": trainable_params,
-            "slot_f1": slot_f1,
-            "slot_p": slot_p,
-            "slot_r": slot_r,
-            "intent_acc": intent_acc,
-            "intent_f1": intent_f1,
-            "best_epoch": best_epoch,
-            "total_epochs": len(sampled_epochs),
-            "time_total": elapsed,
-            "time_avg_epoch": avg_epoch_time,
-            "best_train_loss": min(losses_train) if losses_train else 0,
-            "best_dev_loss": min(losses_dev) if losses_dev else 0
-        }
-        all_results.append(results)
-        pd.DataFrame(all_results).to_csv("final_results_2B_all_cfgs.csv", index=False)
-        
-        print(f"\n Test Results: Slot F1={slot_f1:.3f} | Intent Acc={intent_acc:.3f} | Time: {elapsed:.1f}s")
+            # Calculate additional metrics
+            elapsed = time.time() - start_time
+            avg_epoch_time = np.mean(epoch_times) if epoch_times else 0
+            
+            # Store results
+            results = {
+                "cfg": cfg,
+                "model": f"{cfg['model_type']}-{cfg['model_size']}",
+                "lr": cfg['lr'],
+                "batch_size": cfg['batch_size'],
+                "dropout": cfg['dropout'],
+                "params_total": total_params,
+                "params_trainable": trainable_params,
+                "slot_f1": slot_f1,
+                "slot_p": slot_p,
+                "slot_r": slot_r,
+                "intent_acc": intent_acc,
+                "intent_f1": intent_f1,
+                "best_epoch": best_epoch,
+                "total_epochs": len(sampled_epochs),
+                "time_total": elapsed,
+                "time_avg_epoch": avg_epoch_time,
+                "best_train_loss": min(losses_train) if losses_train else 0,
+                "best_dev_loss": min(losses_dev) if losses_dev else 0
+            }
+            all_results.append(results)
+            pd.DataFrame(all_results).to_csv("final_results_2B_all_cfgs.csv", index=False)
+            
+            print(f"\n Test Results: Slot F1={slot_f1:.3f} | Intent Acc={intent_acc:.3f} | Time: {elapsed:.1f}s")
 
-        if group_name not in best_per_group or slot_f1 > best_per_group[group_name]['slot_f1']:
-                best_per_group[group_name] = {
-                    'slot_f1': slot_f1,
-                    'model_state': {k: v.cpu().clone() for k, v in model.state_dict().items()},
-                    'config': cfg,
-                }
-        
-        # Save report (CSV + plot)
-        save_report_2b(
-            config=cfg,
-            losses_train=losses_train,
-            losses_dev=losses_dev,
-            sampled_epochs=sampled_epochs,
-            final_slot_f1=slot_f1,
-            final_slot_p=slot_p,
-            final_slot_r=slot_r,
-            final_intent_acc=intent_acc,
-            final_intent_f1=intent_f1
-        )
-        
-        # Save best model
+            if group_name not in best_per_group or slot_f1 > best_per_group[group_name]['slot_f1']:
+                    best_per_group[group_name] = {
+                        'slot_f1': slot_f1,
+                        'model_state': {k: v.cpu().clone() for k, v in model.state_dict().items()},
+                        'config': cfg,
+                    }
+            
+            # Save report (CSV + plot)
+            save_report_2b(
+                config=cfg,
+                losses_train=losses_train,
+                losses_dev=losses_dev,
+                sampled_epochs=sampled_epochs,
+                final_slot_f1=slot_f1,
+                final_slot_p=slot_p,
+                final_slot_r=slot_r,
+                final_intent_acc=intent_acc,
+                final_intent_f1=intent_f1
+            )
+            
+            # Save best model
         for group_name, best in best_per_group.items():
-            torch.save(best['model_state'], f"/mnt/hf_cache/best_2B_{group_name}.pt")
-            print(f"Saved best {group_name}: Slot F1={best['slot_f1']:.3f}")
+                torch.save(best['model_state'], f"/mnt/hf_cache/best_2B_{group_name}.pt")
+                print(f"Saved best {group_name}: Slot F1={best['slot_f1']:.3f}")
         
     # Final Table
     print("\n" + "="*160)
