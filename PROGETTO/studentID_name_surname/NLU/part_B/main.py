@@ -425,7 +425,7 @@ def experiment_2b():
         
         # Save best model
         for group_name, best in best_per_group.items():
-            torch.save(best['model_state'], f"/mnt/best_2B_{group_name}.pt")
+            torch.save(best['model_state'], f"/mnt/hf_cache/best_2B_{group_name}.pt")
             print(f"Saved best {group_name}: Slot F1={best['slot_f1']:.3f}")
         
     # Final Table
