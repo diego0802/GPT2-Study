@@ -403,7 +403,7 @@ def experiment_2b():
         
         # Save report (CSV + plot)
         save_report_2b(
-            cfg=cfg,
+            config=cfg,
             losses_train=losses_train,
             losses_dev=losses_dev,
             sampled_epochs=sampled_epochs,
